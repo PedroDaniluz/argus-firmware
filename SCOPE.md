@@ -1,0 +1,216 @@
+# ARGUS — escopo do projeto
+
+Documento de referência entre sessões. Descreve **onde o produto vai chegar**,
+**por que as decisões foram tomadas** e **o que já foi descartado**.
+
+O motivo de cada decisão é a parte que importa. Sem ele, alguém — inclusive
+uma sessão futura minha — "simplifica" a decisão e reintroduz o problema que
+ela resolvia.
+
+---
+
+## Problema
+
+Alerta de colisão entre tratores em fazenda **sem cobertura celular**. Máquinas
+grandes, visibilidade ruim (poeira, canavial alto, ângulos mortos), ruído de
+cabine de 85–100 dB. O operador precisa saber que outra máquina está em rota de
+convergência antes de vê-la.
+
+---
+
+## Decisões de arquitetura já tomadas
+
+### 1. Detecção local e autônoma
+
+O alerta é calculado e acionado **dentro da cabine**, a partir de dados
+recebidos direto dos outros tratores por rádio. Nunca passa por servidor,
+gateway ou internet.
+
+**Por quê:** a fazenda não tem cobertura celular — essa é a premissa do
+produto, não um detalhe de implementação. Se o alerta dependesse de
+infraestrutura, ele falharia exatamente onde é necessário. Se o servidor cair,
+se o gateway queimar, se a sede perder energia, **os tratores continuam se
+alertando com a mesma eficácia**. A função de segurança não tem ponto único de
+falha fora da cabine.
+
+### 2. Telemetria é camada observadora
+
+O envio de posições para a API é estritamente para visualização e histórico.
+Pode falhar inteira — cair, atrasar, perder dados — **sem afetar a segurança**.
+
+**Por quê:** separar as duas camadas evita a tentação de acoplar o alerta ao
+backend "já que os dados passam por lá". No dia em que passar, a decisão 1 está
+morta e ninguém percebe até o servidor cair.
+
+### 3. Alerta por geometria de convergência (CPA/TCPA), nunca por limiar de distância
+
+O gatilho é o ponto de aproximação máxima (*Closest Point of Approach*) e o
+tempo até ele (*Time to CPA*), calculados a partir de posição e vetor
+velocidade dos dois nós.
+
+**Por quê:** limiar simples de distância faz dois tratores arando **linhas
+paralelas a 20 m** dispararem alarme o dia inteiro, sem nunca haver risco. No
+terceiro dia o operador arranca o fio do buzzer, e aí o sistema não existe
+mais. Alarme que toca sem risco é pior que alarme nenhum: ele treina o operador
+a ignorar. A geometria distingue "perto" de "convergindo", que é a pergunta
+real.
+
+### 4. Timestamp sempre do GNSS, nunca do servidor e nunca do RTC local
+
+**Por quê:** hora atômica de satélite, precisa e sem deriva, idêntica em todos
+os nós sem nenhuma sincronização. RTC de ESP32 deriva; hora de servidor exige
+conectividade (que não existe) e chega com latência variável. É essencial para
+o replay de dados bufferizados: uma amostra guardada por 6 h e enviada depois
+tem que carregar **a hora em que foi medida**, não a hora em que foi enviada.
+
+### 5. Uma única implementação da lógica de detecção
+
+O núcleo (CPA/TCPA, geometria, histerese) fica em **C++ puro, sem dependência
+de Arduino**, compilável também no PC para teste.
+
+**Por quê:** duas implementações — uma no firmware, outra "de referência" no
+backend ou num script de teste — divergem em semanas, e você acaba validando a
+errada. Uma implementação, testada no PC onde o ciclo é de segundos em vez de
+um upload de 40 s.
+
+O primeiro pedaço desse núcleo já existe: `include/heading_hold.h`, que não
+inclui `Arduino.h`.
+
+---
+
+## Fases
+
+### Fase 1 — nó único (feita)
+
+GNSS + AP Wi-Fi + página com posição ao vivo + diagnóstico de GNSS no serial.
+Sem rádio, sem detecção, sem API. Serve para validar hardware, alimentação do
+GNSS, pinagem e a interface de cabine.
+
+### Fase 2 — rádio LoRa e detecção
+
+- Broadcast de posição a **1 Hz** entre os nós.
+- **Parâmetros de rádio centralizados num único header.** Divergência de
+  frequência, *spreading factor*, largura de banda, *coding rate* ou *sync
+  word* entre dois nós causa **silêncio absoluto: sem erro, sem log, sem
+  sintoma**. É o bug mais difícil de achar em LoRa, porque se parece com
+  hardware queimado. Um header, incluído por todos.
+- Detecção CPA/TCPA local, com **histerese nas transições de estado**: entrar
+  em alerta e sair de alerta usam limiares diferentes, senão o estado
+  oscila na fronteira e o alarme pisca.
+
+A interface da cabine já está pronta para essa fase: o radar ocupa o espaço
+nobre da tela e passa a plotar contatos assim que o firmware incluir o campo
+`peers` no JSON do SSE (contrato no README). Enquanto não vier, mostra
+`SEM CONTATO` — nunca dado inventado.
+
+#### Referencial de orientação — decisão tomada
+
+A pergunta que a tela existe para responder é **"de que lado ele vem?"**. A
+direção absoluta até o outro nó é geometria pura com as duas coordenadas, sempre
+disponível. O que falta para virar "esquerda" é a **orientação própria**, e o
+GNSS não entrega isso de forma incondicional: ele dá COG, a direção do
+*movimento* (por Doppler, não por diferença de posições), não a direção para
+onde a máquina *aponta*.
+
+A tela declara em qual dos três referenciais está, sempre visível:
+
+| Referencial | Quando | O que promete |
+|---|---|---|
+| `PROA` | andando acima de `COG_FREEZE_MPS` | lado relativo confiável |
+| `PROA TRAVADA` | parado, com rumo anterior válido | lado relativo estimado — vale até esterçar parado |
+| `NORTE` | nunca houve rumo | **não promete lado**: vira norte-acima e o símbolo próprio deixa de ser seta |
+
+**O motivo:** fingir que sabe o lado sem saber a proa é a única mentira
+perigosa que essa tela pode contar. Um alerta de "esquerda" errado é pior que
+"não sei de que lado" — manda o operador olhar para o lado oposto ao perigo.
+
+**Lacuna conhecida:** dando ré acima do limiar, o COG aponta 180° ao contrário
+do nariz da máquina e o lado exibido inverte. Abaixo do limiar o congelamento
+já protege (o trator mantém a última proa). Acima, não há proteção com GNSS
+sozinho.
+
+#### Giroscópio (IMU) — caminho de evolução, não dependência
+
+O caminho simples é o acima: COG com degradação declarada, custo zero, já
+implementado. Se a medição em campo mostrar tempo demais em `PROA TRAVADA` ou
+`NORTE`, o próximo passo é **fundir um giroscópio** (MPU-6050 ou similar, já
+disponível em bancada) com o COG:
+
+- o giro mantém a orientação com a máquina parada e durante manobra, que é
+  exatamente onde o GNSS não tem o que dizer;
+- ele deriva alguns graus por minuto, e o COG zera essa deriva sempre que
+  estiver válido — um corrige o defeito do outro;
+- resolve também parte do problema da ré, porque a rotação do chassi é medida
+  independentemente do sentido do deslocamento.
+
+**Critério de decisão, para não virar palpite:** medir em campo a fração do
+tempo de operação em cada referencial. Se `PROA` cobrir a operação real, o
+problema morreu sozinho e o IMU nunca entra. O T-Beam V1.2 não tem IMU
+embarcado — é hardware adicional, ainda que barato.
+
+**Descartado:** magnetômetro. Motor, alternador, hidráulico e implemento de aço
+distorcem o campo, e a calibração muda a cada troca de implemento. **Adiado por
+custo:** GNSS de dupla antena, que dá proa verdadeira e é imune à ré — é o que
+os pilotos automáticos agrícolas usam, e é a resposta definitiva se o giro não
+bastar.
+
+Nota de flash: a Fase 1 já ocupa ~69% da partição de app default (1,25 MB, do
+layout com duas fatias de OTA). Se a lib de rádio apertar, o caminho é uma
+tabela de partições sem OTA em vez de cortar funcionalidade.
+
+### Fase 3 — telemetria para a API
+
+- Buffer local com **replay** quando a conexão volta.
+- Envio **em lote** e em **formato binário compacto**.
+- Transporte por **MQTT em vez de HTTP**: o handshake TLS no ESP32 custa 2–4 s
+  e muita RAM; pagar isso por amostra é inviável. MQTT paga uma vez e mantém a
+  sessão.
+- **Ingestão idempotente no servidor**: depois de um replay, as amostras chegam
+  duplicadas e fora de ordem. Chave natural = (nó, timestamp GNSS).
+- Backend Spring Boot + PostgreSQL; front Next.js consumindo a API.
+
+### Fase 4 — gateway central
+
+Nó fixo na sede recebendo por LoRa de longo alcance e repassando para a API.
+Estende a cobertura de telemetria sem tocar na camada de segurança.
+
+### Fase 5 — endurecimento físico
+
+- Alimentação protegida contra picos da rede elétrica do trator (alternador de
+  24 V dá transientes que matam regulador de bancada).
+- Vedação contra poeira e lavagem.
+- **Antena fora da cabine metálica** — cabine é gaiola de Faraday; antena
+  dentro reduz o alcance a uma fração.
+- **Teste de antena por unidade antes de ir a campo.** Antena de GPS é item de
+  qualidade irregular e falha em silêncio: o receptor continua respondendo
+  normalmente e simplesmente nunca vê satélite. Já ocorreu na Fase 1. Com
+  frota, isso vira um trator que "não aparece no mapa" e ninguém sabe por quê.
+- Buzzer em GPIO dedicado.
+
+---
+
+## Escopo negativo — avaliado e descartado
+
+Listado aqui para **não ser reintroduzido** numa sessão futura.
+
+### UWB (ultra-wideband)
+
+Descartado. Precisão de 10 cm é irrelevante para um objeto de 5 m de
+comprimento — o erro do GNSS já é menor que o próprio trator. Alcance de ~40 m
+é insuficiente: a 20 km/h dois tratores convergindo fecham 40 m em poucos
+segundos, tarde demais para reagir. E UWB dá distância, não **direção** — sem
+vetor não há CPA/TCPA.
+
+### Machine learning no núcleo de detecção
+
+Descartado. Colisão é **geometria determinística**: duas posições, dois vetores,
+uma solução fechada. Não há incerteza que um modelo resolveria melhor. Além
+disso não existe dado de treino rotulado — colisões reais são raras e ninguém
+as anota. Um modelo aqui seria menos preciso, não auditável e impossível de
+justificar quando o alarme não tocar.
+
+### Banco de série temporal dedicado (InfluxDB, TimescaleDB)
+
+Descartado. O volume é da ordem de **13 GB/ano** — Postgres puro resolve com
+índice e particionamento por data. Um banco a mais é um serviço a mais para
+operar, monitorar e fazer backup, em troca de nada nessa escala.

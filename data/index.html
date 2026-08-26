@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#05070a">
+<title>trator-01</title>
+<style>
+/* ===========================================================================
+   Cabine de trator: sol a pino na tela, 85-100 dB, luva grossa, sacudindo.
+   O operador nao LE a tela, CONFERE a tela de relance.
+
+   A pergunta que esta tela existe para responder e "DE QUE LADO ele vem?".
+   Por isso o radar ocupa o espaco nobre mesmo vazio: e o elemento que decide
+   se o sistema serve ou nao. Posicao propria, velocidade e diagnostico sao
+   contexto e ficam embaixo.
+
+   Nao ha nenhum elemento interativo: display puro, nada para acertar de luva.
+   =========================================================================== */
+:root{
+  --bg:#05070a;
+  --panel:#0e141b;
+  --line:#26313d;
+  --line-2:#1a232c;
+  --ink:#ffffff;
+  --ink-2:#c7d2df;         /* secundario: ainda claro, nunca cinza medio */
+  --ok:#2bff9b;
+  --warn:#ffd200;
+  --bad:#ff5140;
+  --gap:clamp(6px,1.3vmin,13px);
+  --pad:clamp(9px,1.8vmin,18px);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg)}
+body{
+  font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;
+  color:var(--ink); font-variant-numeric:tabular-nums; user-select:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace}
+
+/* ---------------------------------------------------------------- estrutura */
+/* Retrato tem altura sobrando: empilha. Paisagem NAO tem - num celular deitado
+   sobram ~280-340 px depois da barra do navegador. La os blocos vao lado a
+   lado e todo tamanho ganha o vh como teto. */
+.frame{
+  height:100vh; height:100dvh; gap:var(--gap); padding:var(--gap);
+  display:grid;
+  grid-template-areas:"status" "radar" "side" "diag";
+  /* Em retrato o scope e quadrado e o painel o abraca: a sobra de altura vai
+     para a lista e os dados, em vez de virar ar em volta do circulo. */
+  grid-template-rows:auto auto minmax(0,1fr) auto;
+}
+#status{grid-area:status} #radar{grid-area:radar} #side{grid-area:side} #diag{grid-area:diag}
+.panel{background:var(--panel); border-radius:14px; padding:var(--pad); min-height:0}
+
+@media (orientation:landscape){
+  .frame{
+    grid-template-areas:"status status" "radar side" "diag diag";
+    grid-template-rows:auto minmax(0,1fr) auto;
+    grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);
+  }
+}
+
+/* ------------------------------------------------------------- barra de topo */
+#status{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--gap)}
+.chip{
+  display:flex; align-items:center; gap:clamp(7px,1.5vmin,13px);
+  background:var(--panel); border-radius:12px; border:2px solid transparent;
+  padding:clamp(7px,1.5vmin,13px) clamp(11px,2vmin,18px);
+  min-height:clamp(46px,8.5vmin,64px); font-weight:800; letter-spacing:.03em;
+}
+.chip .glyph{font-size:clamp(18px,3.4vmin,29px); line-height:1}
+.chip .txt{font-size:clamp(15px,3.1vmin,26px); white-space:nowrap}
+.chip .sub{
+  font-size:clamp(11px,2.1vmin,16px); font-weight:600; color:var(--ink-2);
+  margin-left:auto; padding-left:10px; white-space:nowrap;
+  min-width:0; overflow:hidden; text-overflow:ellipsis;
+}
+/* Sem fix: hachura diagonal. Forma alem da cor - sobrevive ao reflexo do sol e
+   nao depende de distinguir vermelho de verde. */
+#fixChip[data-state="no"]{
+  border-color:var(--bad);
+  background:repeating-linear-gradient(135deg,#280b07 0 15px,#3b110b 15px 30px);
+}
+#fixChip[data-state="no"] .glyph{color:var(--bad)}
+#fixChip[data-state="weak"]{border-color:var(--warn)}
+#fixChip[data-state="weak"] .glyph{color:var(--warn)}
+#fixChip[data-state="ok"]{border-color:var(--ok)}
+#fixChip[data-state="ok"] .glyph{color:var(--ok)}
+#linkChip[data-state="live"] .glyph{color:var(--ok)}
+#linkChip[data-state="down"]{border-color:var(--warn); border-style:dashed; color:var(--warn)}
+#linkChip[data-state="down"] .glyph{color:var(--warn)}
+
+/* --------------------------------------------------------------------- radar */
+#radar{position:relative; display:grid; grid-template-rows:auto minmax(0,1fr); gap:6px}
+.radarHead{
+  display:flex; align-items:center; gap:clamp(6px,1.5vmin,12px);
+  font-size:clamp(10px,1.9vmin,15px); font-weight:800; letter-spacing:.16em; color:var(--ink-2);
+}
+.radarHead .scale{margin-left:auto; letter-spacing:.04em; color:var(--ink)}
+/* O referencial da tela e DADO, nao suposicao: diz se o "pra cima" e a proa
+   viva, a ultima proa conhecida, ou o norte (quando nao ha rumo nenhum). */
+#refBadge{
+  border:2px solid var(--ok); color:var(--ok); border-radius:7px;
+  padding:2px 7px; letter-spacing:.08em; white-space:nowrap;
+}
+#refBadge[data-ref="travada"]{border-color:var(--warn); color:var(--warn); border-style:dashed}
+#refBadge[data-ref="norte"]{border-color:var(--ink-2); color:var(--ink-2)}
+#scope{width:100%; aspect-ratio:1; height:auto; max-height:100%; margin:auto; display:block; min-height:0}
+#scope .ring{fill:none; stroke:var(--line); stroke-width:1.1}
+#scope .ring.inner{stroke:var(--line-2)}
+#scope .cross{stroke:var(--line-2); stroke-width:.9}
+#scope .north{fill:var(--ink-2); font:800 7px ui-sans-serif,system-ui; text-anchor:middle}
+#scope .own{fill:var(--ok)}
+#scope .ownUnknown{fill:none; stroke:var(--ink-2); stroke-width:2; stroke-dasharray:3 2.5}
+#scope .mk{stroke:#05070a; stroke-width:1}
+#scope .mk.ok{fill:var(--ok)} #scope .mk.atencao{fill:var(--warn)} #scope .mk.alerta{fill:var(--bad)}
+#scope .mk.perdido{fill:none; stroke:var(--ink-2); stroke-width:1.4; stroke-dasharray:2.5 2}
+#scope .mkn{font:800 5.5px ui-sans-serif,system-ui; text-anchor:middle; fill:#05070a}
+/* Contato alem do anel externo: fica na borda, com aparencia de "pelo menos
+   isso" em vez de fingir uma posicao exata que a escala nao comporta. */
+#scope .mk.beyond{opacity:.55; stroke:var(--ink-2); stroke-width:.8; stroke-dasharray:2 1.6}
+#scope .mkn.perdido{fill:var(--ink-2)}
+#scopeEmpty{
+  position:absolute; left:50%; bottom:clamp(8px,3vmin,22px); transform:translateX(-50%);
+  text-align:center; white-space:nowrap; color:var(--ink-2);
+  font-size:clamp(10px,2vmin,15px); font-weight:700; letter-spacing:.04em;
+}
+#scopeEmpty b{display:block; color:var(--ink); letter-spacing:.14em; font-size:1.15em; margin-bottom:2px}
+#scopeEmpty[hidden]{display:none}
+
+/* ------------------------------------------------------------ lista e dados */
+/* A lista e o elemento elastico (ela sabe se cortar); o painel de dados nunca
+   e espremido. Com a lista vazia, os dados herdam a sobra e preenchem. */
+#side{display:grid; grid-template-rows:minmax(0,1fr) auto; gap:var(--gap); min-height:0}
+#peerList{display:flex; flex-direction:column; gap:var(--gap); min-height:0; overflow:hidden}
+#peerList:empty{display:none}
+/* Duas linhas: LADO e distancia em cima (o que decide), identificacao e estado
+   embaixo. Numa coluna estreita, tudo em uma linha cortaria justo o lado. */
+.peer{
+  display:grid; align-items:center;
+  grid-template-columns:auto minmax(0,1fr) auto;
+  grid-template-areas:"num sector dist" "num meta meta";
+  gap:1px clamp(8px,1.8vmin,15px);
+  background:var(--panel); border-radius:12px; border-left:6px solid var(--line);
+  padding:clamp(7px,1.5vmin,13px) clamp(10px,2vmin,16px);
+  min-height:clamp(50px,8vmin,72px);
+}
+.peer .pnum{
+  grid-area:num; width:1.7em; height:1.7em; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:clamp(12px,2.3vmin,19px); font-weight:800; color:#05070a; background:var(--ink-2);
+}
+.peer .psector{grid-area:sector; font-size:clamp(15px,3vmin,26px); font-weight:800; letter-spacing:.04em;
+               overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.peer .pdist{grid-area:dist; font-size:clamp(17px,3.6vmin,31px); font-weight:800; white-space:nowrap; text-align:right}
+.peer .pdist small{font-size:.5em; color:var(--ink-2); margin-left:.2em}
+.peer .pmeta{grid-area:meta; display:flex; flex-wrap:wrap; gap:0 clamp(6px,1.5vmin,12px);
+             font-size:clamp(10px,1.9vmin,15px); font-weight:700; color:var(--ink-2); letter-spacing:.06em}
+.peer[data-state="ok"]{border-left-color:var(--ok)}
+.peer[data-state="ok"] .pnum{background:var(--ok)}
+.peer[data-state="atencao"]{border-left-color:var(--warn)}
+.peer[data-state="atencao"] .pnum{background:var(--warn)}
+.peer[data-state="atencao"] .ptag{color:var(--warn)}
+.peer[data-state="alerta"]{
+  border-left-color:var(--bad);
+  background:repeating-linear-gradient(135deg,#280b07 0 15px,#3b110b 15px 30px);
+}
+.peer[data-state="alerta"] .pnum{background:var(--bad); color:var(--ink)}
+.peer[data-state="alerta"] .ptag{color:var(--bad)}
+.peer[data-state="perdido"]{opacity:.75}
+.peer[data-state="perdido"] .pnum{background:var(--line); color:var(--ink-2)}
+
+#data{display:grid; align-content:center; gap:clamp(3px,.9vmin,9px)}
+.crow{display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:clamp(9px,2vmin,18px)}
+.ctag{font-size:clamp(11px,2.2vmin,18px); font-weight:800; color:var(--ink-2); letter-spacing:.18em; width:3.1em}
+.cval{font-size:clamp(22px,min(7.5vw,7vh),46px); font-weight:700; line-height:1.1; letter-spacing:-.01em}
+body.nofix .cval{color:var(--ink-2); opacity:.8}
+#motion{display:flex; align-items:baseline; gap:clamp(8px,2.2vmin,20px); margin-top:clamp(3px,1vmin,10px); flex-wrap:wrap}
+#motion .lbl{font-size:clamp(9px,1.8vmin,14px); font-weight:800; color:var(--ink-2); letter-spacing:.16em}
+#motion .big{font-size:clamp(20px,min(6.5vw,6.5vh),42px); font-weight:800; line-height:1}
+#motion .big i{font-style:normal; font-size:.4em; font-weight:700; color:var(--ink-2); letter-spacing:.06em; margin-left:.2em}
+
+/* -------------------------------------------------------- linha de diagnostico */
+#diag{
+  font-size:clamp(11px,2vmin,16px); font-weight:700; color:var(--ink-2);
+  letter-spacing:.02em; padding:0 clamp(4px,1vmin,10px);
+  display:flex; gap:clamp(8px,2vmin,20px); flex-wrap:wrap; justify-content:space-between;
+}
+#diag b{color:var(--ink); font-weight:800}
+
+@media (orientation:landscape){
+  /* Deitado a altura e o teto: o scope se ajusta a ela e centraliza. */
+  #scope{height:100%; width:auto; max-width:100%; aspect-ratio:1}
+  .chip{min-height:clamp(36px,12.5vh,58px); padding:clamp(4px,1.5vh,12px) clamp(9px,1.6vw,18px)}
+  .chip .glyph{font-size:clamp(14px,4.4vh,27px)}
+  .chip .txt{font-size:clamp(12px,4vh,23px)}
+  .chip .sub{font-size:clamp(9px,2.8vh,15px)}
+  .radarHead{font-size:clamp(9px,2.5vh,14px)}
+  .ctag{font-size:clamp(9px,2.7vh,16px)}
+  .cval{font-size:clamp(17px,min(3.6vw,10vh),38px)}
+  #motion .big{font-size:clamp(16px,min(3.2vw,9vh),34px)}
+  #motion .lbl{font-size:clamp(8px,2.2vh,13px)}
+  .peer{min-height:clamp(38px,12.5vh,68px); padding:clamp(4px,1.3vh,12px) clamp(8px,1.3vw,16px)}
+  .peer .psector{font-size:clamp(12px,4vh,24px)}
+  .peer .pdist{font-size:clamp(14px,4.6vh,28px)}
+  .peer .pmeta{font-size:clamp(9px,2.5vh,14px)}
+  .peer .pnum{font-size:clamp(10px,3vh,17px)}
+  #scopeEmpty{font-size:clamp(9px,2.6vh,14px)}
+  #diag{font-size:clamp(9px,2.7vh,15px)}
+}
+</style>
+</head>
+<body class="nofix">
+<div class="frame">
+
+  <div id="status">
+    <div class="chip" id="fixChip" data-state="no">
+      <span class="glyph" id="fixGlyph">&#9650;</span>
+      <span class="txt" id="fixTxt">SEM FIX</span>
+      <span class="sub" id="fixSub">iniciando</span>
+    </div>
+    <div class="chip" id="linkChip" data-state="down">
+      <span class="glyph" id="linkGlyph">&#10007;</span>
+      <span class="txt" id="linkTxt">CONECTANDO</span>
+    </div>
+  </div>
+
+  <section class="panel" id="radar">
+    <div class="radarHead">
+      <span>TRATORES</span>
+      <span id="refBadge" data-ref="norte">NORTE</span>
+      <span class="scale" id="rScale">500 m</span>
+    </div>
+    <svg id="scope" viewBox="0 0 100 100" aria-hidden="true">
+      <circle class="ring inner" cx="50" cy="50" r="14"/>
+      <circle class="ring inner" cx="50" cy="50" r="28"/>
+      <circle class="ring" cx="50" cy="50" r="42"/>
+      <line class="cross" x1="50" y1="4" x2="50" y2="96"/>
+      <line class="cross" x1="4" y1="50" x2="96" y2="50"/>
+      <text class="north" id="northMark" x="50" y="8">N</text>
+      <polygon class="own" id="ownArrow" points="50,42 54.5,53 50,50.5 45.5,53"/>
+      <circle class="ownUnknown" id="ownDot" cx="50" cy="50" r="4"/>
+      <g id="marks"></g>
+    </svg>
+    <div id="scopeEmpty"><b>SEM CONTATO</b>rádio desligado &middot; Fase 1</div>
+  </section>
+
+  <div id="side">
+    <div id="peerList"></div>
+    <div class="panel" id="data">
+      <div class="crow"><span class="ctag">LAT</span><span class="cval mono" id="lat">--.-------</span></div>
+      <div class="crow"><span class="ctag">LON</span><span class="cval mono" id="lon">--.-------</span></div>
+      <div id="motion">
+        <span class="lbl">VEL</span><span class="big"><span id="spd">--</span><i>KM/H</i></span>
+        <span class="lbl">RUMO</span><span class="big"><span id="cog">---</span><i>&deg;</i></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="diag">
+    <span id="diagSats">--</span>
+    <span id="diagQual">--</span>
+    <span id="diagUtc">--:--:--</span>
+    <span id="diagUp">--</span>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  function $(id){ return document.getElementById(id); }
+  var lastRx = 0;    // ms do ultimo evento SSE
+
+  function fmtCoord(v){ return (v >= 0 ? '+' : '') + v.toFixed(7); }
+
+  function fmtDur(s){
+    if (s < 60) return s + 's';
+    if (s < 3600) return Math.floor(s/60) + 'm' + ('0' + (s%60)).slice(-2) + 's';
+    return Math.floor(s/3600) + 'h' + ('0' + Math.floor(s%3600/60)).slice(-2) + 'm';
+  }
+
+  // --------------------------------------------------------------- estado ---
+  function paintFix(d){
+    var chip = $('fixChip');
+    if (d.fix){
+      document.body.classList.remove('nofix');
+      // Qualidade fundida no proprio chip: um indicador em vez de dois numeros.
+      var weak = !(d.hdop > 0 && d.hdop <= 5);
+      chip.dataset.state = weak ? 'weak' : 'ok';
+      $('fixGlyph').innerHTML = weak ? '&#9678;' : '&#9679;';
+      $('fixTxt').textContent = weak ? 'FIX FRACO' : 'FIX BOM';
+      $('fixSub').textContent = d.sats + ' sat';
+      $('lat').textContent = fmtCoord(d.lat);
+      $('lon').textContent = fmtCoord(d.lon);
+    } else {
+      document.body.classList.add('nofix');
+      chip.dataset.state = 'no';
+      $('fixGlyph').innerHTML = '&#9650;';
+      $('fixTxt').textContent = 'SEM FIX';
+      // Sem fix, "sat em uso" e sempre 0 (vem do GGA). O que informa e o que o
+      // receptor enxerga no ceu: satelites em vista e SNR do melhor deles.
+      $('fixSub').textContent = (d.chars === 0)
+        ? 'NADA CHEGA DO GNSS'
+        : d.inView + ' vista · SNR ' + d.snr;
+      // Nunca zeros disfarcados de dado.
+      $('lat').textContent = '--.-------';
+      $('lon').textContent = '--.-------';
+    }
+    $('spd').textContent = d.fix ? d.spd.toFixed(1) : '--';
+    $('cog').textContent = d.cogHas ? String(Math.round(d.cog)).padStart(3,'0') : '---';
+  }
+
+  function paintDiag(d){
+    $('diagSats').innerHTML = d.fix
+      ? '<b>' + d.sats + '</b> sat em uso'
+      : '<b>' + d.inView + '</b> em vista · snr <b>' + d.snr + '</b>';
+    $('diagQual').innerHTML = d.fix
+      ? 'hdop <b>' + d.hdop.toFixed(1) + '</b> · alt <b>' + Math.round(d.alt) + '</b> m'
+      : 'chars <b>' + d.chars + '</b> · cks <b>' + d.cks + '</b>';
+    $('diagUtc').innerHTML = d.timeValid ? '<b>' + d.utc.slice(11,19) + '</b> UTC' : '--:--:-- UTC';
+    $('diagUp').innerHTML = 'ligado ha <b>' + fmtDur(d.up) + '</b>';
+  }
+
+  // ---------------------------------------------------------------- radar ---
+  // Contrato com o firmware, a ser preenchido na Fase 2 (radio LoRa). Hoje o
+  // campo nunca vem: o radar fica sem contato, o que e verdade, nao lacuna.
+  //
+  //   peers: [{
+  //     id:    "trator-02",
+  //     dist:  142,        // metros ate o outro no
+  //     brg:   37,         // rumo ABSOLUTO para ele, graus (0 = norte)
+  //     state: "ok"|"atencao"|"alerta"|"perdido",   // saida do CPA/TCPA
+  //     tcpa:  38          // segundos ate a aproximacao maxima (opcional)
+  //   }]
+  //
+  // REFERENCIAL - a parte que decide se a tela responde "de que lado":
+  //   PROA          rumo vivo do GNSS. "pra cima" = para onde voce anda.
+  //   PROA TRAVADA  parado: usa o ultimo rumo valido. Vale ate esterçar parado,
+  //                 entao aparece tracejado e nomeado.
+  //   NORTE         nunca houve rumo. Sem orientacao propria nao da para dizer
+  //                 lado nenhum: a tela vira norte-acima e assume isso.
+  // O referencial fica sempre visivel. Fingir que sabe o lado sem saber a proa
+  // seria a unica mentira perigosa que esta tela poderia contar.
+  var SECTORS_REL = ['FRENTE','FRENTE-DIR','DIREITA','TRÁS-DIR','TRÁS','TRÁS-ESQ','ESQUERDA','FRENTE-ESQ'];
+  var SECTORS_ABS = ['NORTE','NORDESTE','LESTE','SUDESTE','SUL','SUDOESTE','OESTE','NOROESTE'];
+  // Escala limitada a 1 km de proposito: acima disso nao existe risco de
+  // colisao, e deixar um contato irrelevante a 3 km definir o anel externo
+  // empurra a ameaca de 142 m para cima do centro, invisivel. Quem estiver
+  // alem do anel e desenhado na borda, com a distancia exata na linha.
+  var SCALES = [100,200,300,500,750,1000];
+  var RANK = {alerta:0, atencao:1, ok:2, perdido:3};
+  var MAX_ROWS = 4;   // teto de renderizacao; quantas cabem de fato e medido
+
+  function norm(a){ a %= 360; return a < 0 ? a + 360 : a; }
+  function sector(deg, rel){ return (rel ? SECTORS_REL : SECTORS_ABS)[Math.round(norm(deg)/45) % 8]; }
+  function fmtDist(m){
+    return m < 1000 ? Math.round(m) + '<small>m</small>' : (m/1000).toFixed(1) + '<small>km</small>';
+  }
+
+  function paintRadar(d){
+    var peers = Array.isArray(d.peers) ? d.peers.slice() : [];
+    peers.sort(function(a,b){
+      var ra = RANK[a.state] !== undefined ? RANK[a.state] : 2;
+      var rb = RANK[b.state] !== undefined ? RANK[b.state] : 2;
+      return ra - rb || a.dist - b.dist;
+    });
+
+    // --- referencial ---
+    var headingUp = !!d.cogHas;
+    var ref = !headingUp ? 'norte' : (d.cogFrozen ? 'travada' : 'proa');
+    var badge = $('refBadge');
+    badge.dataset.ref = ref;
+    badge.textContent = ref === 'proa' ? 'PROA' : ref === 'travada' ? 'PROA TRAVADA' : 'NORTE';
+
+    // Sem rumo proprio nao ha "pra cima" com significado: o simbolo proprio
+    // deixa de ser seta e vira circulo tracejado - orientacao desconhecida.
+    $('ownArrow').style.display = headingUp ? '' : 'none';
+    $('ownDot').style.display   = headingUp ? 'none' : '';
+    // Norte-acima quando nao ha rumo; com rumo, o norte gira em volta.
+    var northAng = headingUp ? -d.cog : 0;
+    var nx = 50 + 46 * Math.sin(northAng * Math.PI / 180);
+    var ny = 50 - 46 * Math.cos(northAng * Math.PI / 180) + 2.4;
+    $('northMark').setAttribute('x', nx.toFixed(1));
+    $('northMark').setAttribute('y', ny.toFixed(1));
+
+    // --- escala: o anel externo acompanha o contato mais distante ---
+    var maxDist = 0;
+    peers.forEach(function(p){ if (p.dist > maxDist) maxDist = p.dist; });
+    var scale = SCALES[SCALES.length - 1];
+    for (var i = 0; i < SCALES.length; i++){ if (SCALES[i] >= maxDist){ scale = SCALES[i]; break; } }
+    if (!peers.length) scale = 500;
+    $('rScale').textContent = scale < 1000 ? scale + ' m' : (scale / 1000) + ' km';
+
+    // --- marcas no scope + linhas da lista ---
+    var marks = '', list = $('peerList');
+    list.innerHTML = '';
+    $('scopeEmpty').hidden = peers.length > 0;
+
+    peers.slice(0, MAX_ROWS).forEach(function(p, idx){
+      var st = RANK[p.state] !== undefined ? p.state : 'ok';
+      var n = idx + 1;
+      var ang = headingUp ? norm(p.brg - d.cog) : norm(p.brg);
+      var beyond = p.dist > scale;
+      var r = Math.min(p.dist / scale, 1) * 42;
+      var x = 50 + r * Math.sin(ang * Math.PI / 180);
+      var y = 50 - r * Math.cos(ang * Math.PI / 180);
+      marks +=
+        '<circle class="mk ' + st + (beyond ? ' beyond' : '') + '" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="5"/>' +
+        '<text class="mkn ' + st + '" x="' + x.toFixed(1) + '" y="' + (y + 2).toFixed(1) + '">' + n + '</text>';
+
+      var tag = st === 'alerta' ? 'ALERTA' : st === 'atencao' ? 'ATENÇÃO' : st === 'perdido' ? 'SEM CONTATO' : '';
+      var meta = String(p.id).toUpperCase() +
+        (tag ? ' · <span class="ptag">' + tag + '</span>' : '') +
+        (p.tcpa != null ? ' · CPA ' + Math.round(p.tcpa) + 's' : '');
+
+      var row = document.createElement('div');
+      row.className = 'peer';
+      row.dataset.state = st;
+      row.innerHTML =
+        '<span class="pnum">' + n + '</span>' +
+        '<span class="psector">' + sector(ang, headingUp) + '</span>' +
+        '<span class="pdist">' + fmtDist(p.dist) + '</span>' +
+        '<span class="pmeta">' + meta + '</span>';
+      list.appendChild(row);
+    });
+    $('marks').innerHTML = marks;
+
+    // Scroll numa cabine que sacode nao se usa, entao a lista nunca rola. Mas
+    // quantas linhas cabem depende da altura e da orientacao, e chutar um
+    // numero fixo cortava a ultima ao meio. Mede, corta - e o contato some da
+    // LISTA, nunca do radar: a marca numerada continua la.
+    while (list.children.length > 1 && list.scrollHeight > list.clientHeight) {
+      list.removeChild(list.lastElementChild);
+    }
+  }
+
+  // ---------------------------------------------------------------- enlace ---
+  function paintLink(){
+    // Distingue "a placa travou" de "a pagina desconectou": quando o SSE cai,
+    // o texto diz ha quantos segundos o ultimo pacote chegou.
+    var chip = $('linkChip');
+    var age = lastRx ? (Date.now() - lastRx) : Infinity;
+    if (age < 3500){
+      chip.dataset.state = 'live';
+      $('linkGlyph').innerHTML = '&#8776;';
+      $('linkTxt').textContent = 'AO VIVO';
+    } else {
+      chip.dataset.state = 'down';
+      $('linkGlyph').innerHTML = '&#10007;';
+      $('linkTxt').textContent = lastRx ? 'SEM DADOS ' + Math.round(age/1000) + 's' : 'CONECTANDO';
+    }
+  }
+
+  var es = new EventSource('/events');
+  es.addEventListener('gnss', function(e){
+    var d;
+    try { d = JSON.parse(e.data); } catch (err) { return; }
+    lastRx = Date.now();
+    paintFix(d); paintRadar(d); paintDiag(d); paintLink();
+  });
+  es.onerror = function(){ paintLink(); };   // EventSource reconecta sozinho
+  setInterval(paintLink, 1000);              // watchdog independente do SSE
+
+  paintLink();
+})();
+</script>
+</body>
+</html>
