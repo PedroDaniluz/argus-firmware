@@ -7,6 +7,7 @@
 #include "config.h"
 #include "gnss.h"
 #include "board.h"
+#include "telemetry.h"
 
 static AsyncWebServer     server(80);
 static AsyncEventSource   events("/events");
@@ -26,6 +27,7 @@ static const char FALLBACK_HTML[] =
 
 static size_t buildStateJson(char* out, size_t cap) {
     const GnssSnapshot& g = gnssSnapshot();
+    const TelemetryStatus& t = telemetryStatus();
 
     // JSON montado na mao: campos fixos e poucos, ArduinoJson aqui so somaria
     // dependencia e heap.
@@ -37,7 +39,9 @@ static size_t buildStateJson(char* out, size_t cap) {
         "\"sats\":%lu,\"inView\":%lu,\"snr\":%lu,\"hdop\":%.2f,"
         "\"utc\":\"%s\",\"timeValid\":%s,"
         "\"chars\":%lu,\"cks\":%lu,\"sent\":%lu,"
-        "\"age\":%lu,\"up\":%lu,\"vbat\":%u}",
+        "\"age\":%lu,\"up\":%lu,\"vbat\":%u,"
+        "\"tst\":%u,\"tbuf\":%u,\"tcap\":%u,\"tstored\":%lu,\"tdup\":%lu,"
+        "\"tdrop\":%lu,\"tcode\":%d,\"trssi\":%d}",
         g.fix ? "true" : "false",
         g.lat, g.lon,
         g.altM, g.speedKmh,
@@ -46,12 +50,22 @@ static size_t buildStateJson(char* out, size_t cap) {
         g.utc, g.timeValid ? "true" : "false",
         (unsigned long)g.chars, (unsigned long)g.cksErr, (unsigned long)g.sentencesOk,
         (unsigned long)g.fixAgeMs, (unsigned long)g.uptimeS,
-        (unsigned)pmuBatteryMillivolts());
+        (unsigned)pmuBatteryMillivolts(),
+        (unsigned)t.state, (unsigned)t.buffered, (unsigned)t.capacity,
+        (unsigned long)t.stored, (unsigned long)t.duplicates,
+        (unsigned long)t.dropped, (int)t.lastCode, (int)t.rssi);
 }
 
 void webBegin() {
-    // --- AP puro: sem modo station nesta fase ------------------------------
-    WiFi.mode(WIFI_AP);
+    // O AP da cabine e sempre ligado: e por ele que o operador ve a tela, e
+    // ele nao pode depender de nada externo. O modo STA so entra quando ha uma
+    // rede de descarga configurada em secrets.h - e mesmo assim como adicional,
+    // nunca no lugar do AP.
+    //
+    // Efeito colateral do AP_STA no ESP32: os dois radios compartilham canal,
+    // entao ao associar na rede do galpao o AP muda de canal e o celular do
+    // operador reconecta sozinho. E o preco de ter os dois no mesmo radio.
+    WiFi.mode(telemetryStaConfigured() ? WIFI_AP_STA : WIFI_AP);
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1),
                       IPAddress(192, 168, 4, 1),
                       IPAddress(255, 255, 255, 0));
@@ -91,7 +105,7 @@ void webBegin() {
     // --- SSE ----------------------------------------------------------------
     events.onConnect([](AsyncEventSourceClient* client) {
         Serial.println(F("[SSE] cliente conectado"));
-        char buf[448];
+        char buf[640];
         buildStateJson(buf, sizeof(buf));
         client->send(buf, "gnss", millis());   // estado imediato, sem esperar 1 s
     });
@@ -108,7 +122,7 @@ void webTick() {
 
     if (events.count() == 0) return;   // ninguem ouvindo, nao gasta heap
 
-    char buf[448];
+    char buf[640];
     buildStateJson(buf, sizeof(buf));
     events.send(buf, "gnss", now);
 }

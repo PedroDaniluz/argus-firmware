@@ -189,6 +189,13 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
   display:flex; gap:clamp(8px,2vmin,20px); flex-wrap:wrap; justify-content:space-between;
 }
 #diag b{color:var(--ink); font-weight:800}
+/* Telemetria e assunto de manutencao, nao de operacao: vive no rodape. Mas
+   401/403 nao se resolvem sozinhos e nao podem passar despercebidos, entao
+   esses dois ganham cor e palavra. */
+#diagTele[data-t="erro"]{color:var(--warn)}
+#diagTele[data-t="erro"] b{color:var(--warn)}
+#diagTele[data-t="parado"]{color:var(--bad)}
+#diagTele[data-t="parado"] b{color:var(--bad)}
 
 @media (orientation:landscape){
   /* Deitado a altura e o teto: o scope se ajusta a ela e centraliza. */
@@ -264,6 +271,7 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
     <span id="diagQual">--</span>
     <span id="diagUtc">--:--:--</span>
     <span id="diagUp">--</span>
+    <span id="diagTele">--</span>
   </div>
 
 </div>
@@ -321,6 +329,40 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
       : 'chars <b>' + d.chars + '</b> · cks <b>' + d.cks + '</b>';
     $('diagUtc').innerHTML = d.timeValid ? '<b>' + d.utc.slice(11,19) + '</b> UTC' : '--:--:-- UTC';
     $('diagUp').innerHTML = 'ligado ha <b>' + fmtDur(d.up) + '</b>';
+    paintTele(d);
+  }
+
+  // Estados do transporte, espelhando o enum TeleState do firmware.
+  // O buffer enchendo NAO e erro: e o comportamento projetado para uma fazenda
+  // sem cobertura. O que e erro sao 401 e 403, que nao se resolvem sozinhos.
+  function paintTele(d){
+    var e = $('diagTele');
+
+    // Firmware e pagina sao dois uploads separados (upload / uploadfs) e podem
+    // ficar dessincronizados. Quando o firmware nao manda os campos, dizer isso
+    // e util; imprimir "undefined" nao e.
+    if (d.tst === undefined){
+      e.dataset.t = 'erro';
+      e.innerHTML = '<b>firmware sem telemetria</b> · rode pio run -t upload';
+      return;
+    }
+
+    var buf = 'buffer <b>' + d.tbuf + '</b>/' + d.tcap;
+    var tone = 'ok', txt;
+    switch (d.tst){
+      case 0: txt = 'sem enlace · ' + buf; break;
+      case 1: txt = 'procurando rede · ' + buf; break;
+      case 2: txt = 'enviadas <b>' + d.tstored + '</b>' +
+                    (d.tdup ? ' · repetidas <b>' + d.tdup + '</b>' : '') + ' · ' + buf; break;
+      case 3: tone = 'erro'; txt = 'falha <b>' + d.tcode + '</b> · ' + buf; break;
+      case 4: tone = 'parado'; txt = '<b>CHAVE REJEITADA</b> (401) · ' + buf; break;
+      case 5: tone = 'parado'; txt = '<b>DEVICE ≠ CHAVE</b> (403) · envio parado'; break;
+      case 6: tone = 'erro';  txt = 'lote recusado <b>400</b> · ' + buf; break;
+      default: txt = buf;
+    }
+    if (d.tdrop) txt += ' · perdidas <b>' + d.tdrop + '</b>';
+    e.dataset.t = tone;
+    e.innerHTML = txt;
   }
 
   // ---------------------------------------------------------------- radar ---

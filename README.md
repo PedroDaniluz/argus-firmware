@@ -1,9 +1,14 @@
-# ARGUS — Fase 1
+# ARGUS — nó do trator
 
-Nó único em LILYGO T-Beam V1.2: lê o GNSS, sobe um Access Point Wi-Fi próprio e
-serve uma página com a posição ao vivo. **Sem LoRa, sem detecção de proximidade,
-sem API, sem buffer.** A placa não fala com nada além do navegador conectado ao
-próprio AP.
+Nó único em LILYGO T-Beam V1.2: lê o GNSS, sobe um Access Point Wi-Fi próprio,
+serve a tela da cabine com a posição ao vivo e **acumula as leituras num buffer
+local**, que é descarregado para a `argus-webapi` quando aparece uma rede
+conhecida.
+
+**Sem LoRa e sem detecção de proximidade ainda** — a tela já reserva o espaço do
+radar e o firmware ainda não tem o que plotar nele. A placa não depende de nada
+externo para funcionar: sem rede, ela bufferiza; sem fix, ela diz que está sem
+fix.
 
 O escopo final do produto e o caminho até lá estão em [SCOPE.md](SCOPE.md).
 
@@ -321,6 +326,117 @@ Testado sem quebra em 375×812 e 360×640 (retrato) e 812×375, 740×320, 640×3
 
 ---
 
+## Telemetria — buffer e descarga oportunista
+
+O nó envia as leituras para a `argus-webapi`, mas **nunca com um POST por
+leitura**. A fazenda não tem cobertura celular: o nó passa a maior parte da vida
+sem rota para a internet. O desenho é:
+
+```
+GNSS ──> uma amostra a cada 5 s ──> buffer em RAM (600 amostras, ~50 min)
+                                          │
+              quando aparece uma rede conhecida (galpão, sede, 4G)
+                                          ▼
+                     lotes de até 50 ──> POST ──> 202 ──> limpa o lote
+```
+
+A ingestão é **idempotente por (device, ts)**, então reenviar o mesmo lote depois
+de uma queda não duplica nada. Depois de perder o enlace, **replay é o caso
+normal, não exceção**: `duplicates` alto é sinal de saúde.
+
+### Credenciais
+
+A chave **não vai para `config.h`** — esse arquivo é versionado. Ela fica em
+`include/secrets.h`, que está no `.gitignore`. Sem esse arquivo o build para com
+uma mensagem dizendo o que fazer, em vez de compilar sem credencial.
+
+```c
+#pragma once
+#define ARGUS_DEVICE_KEY "trator-01.<segredo>"
+
+// Rede de descarga (opcional). Sem estas duas linhas o nó só bufferiza.
+// #define ARGUS_STA_SSID "wifi-do-galpao"
+// #define ARGUS_STA_PASS "senha-do-galpao"
+```
+
+O prefixo da chave **tem** que casar com `DEVICE_CODE` (`config.h`), senão a API
+responde 403 e o nó desliga o envio — é erro de configuração, não falha
+transitória.
+
+### Habilitando o envio
+
+Enquanto `ARGUS_STA_SSID` não estiver definido, o nó **acumula e não envia** — a
+UI mostra `sem enlace · buffer N/600`, que é o estado correto da Fase 1. Para
+testar de verdade, descomente as duas linhas com uma rede que tenha internet e
+regrave o firmware.
+
+O AP da cabine continua no ar: o modo vira `AP+STA`, nunca station puro. Efeito
+colateral do ESP32: os dois rádios compartilham canal, então ao associar na rede
+do galpão o AP muda de canal e o celular do operador reconecta sozinho.
+
+### Tratamento de status — o que cada código faz com o buffer
+
+| Status | Significado | Ação |
+|---|---|---|
+| `202` | aceito | limpa as amostras enviadas, zera o backoff |
+| `400` | payload malformado ou lote > 50 | **descarta o lote** e registra alto. Retentar é loop infinito com dado que nunca entra |
+| `401` | chave inválida ou revogada | **preserva** o buffer, backoff de 15 min, `CHAVE REJEITADA` na UI |
+| `403` | `deviceCode` ≠ chave | erro de configuração: **desliga o envio** até corrigir e reiniciar |
+| `5xx`, timeout, sem rede | transitório | preserva o buffer, backoff exponencial de 5 s a 5 min |
+
+`stored + duplicates` **menor que** `received` é normal: amostra inválida é
+descartada sem derrubar o lote. Não é erro e não gera retentativa.
+
+### O que nunca é enviado
+
+- **Sem fix ou sem hora do GNSS, não há amostra.** Mandar `0,0` seria pior que
+  não mandar: a coordenada está dentro da faixa válida, o backend aceita, e o
+  painel passa a desenhar a máquina no Golfo da Guiné. Sem amostra, o painel
+  mostra "sem fix" — que é a verdade.
+- **Rumo congelado não vai.** `courseDeg` só é enviado quando é medição viva.
+  Com o trator parado, o valor exibido é o último rumo conhecido — bom para a
+  tela, mentira para o histórico.
+
+### TLS: duas armadilhas que não parecem ser de TLS
+
+**O relógio.** O ESP32 nasce em 1970 e o TLS compara a validade do certificado
+com o relógio do sistema. Sem acertar a hora, **todo handshake falha** com um
+erro que não menciona hora nenhuma. Quem acerta é o GNSS (`settimeofday()` a
+partir do epoch da sentença NMEA) — coerente com a arquitetura: a hora vem do
+satélite, nunca da rede. Consequência: sem fix não há envio, nem de amostras
+antigas.
+
+**A raiz.** Está embutida a `ISRG Root X1`, nunca o certificado folha — o folha
+roda a cada 90 dias e quebraria a frota na primeira renovação. São **duas**
+âncoras: o Let's Encrypt está migrando para a hierarquia `Root YR`, hoje
+entregue cross-assinada pela X1, e no dia em que pararem de enviar o cross-sign
+um nó que só confie na X1 para de subir dado sem log e sem sintoma. As duas
+custam 1,3 kB de flash.
+
+`setInsecure()` está fora de questão: funciona, é uma linha, e entrega a
+`X-Device-Key` para qualquer um no caminho. Quem tem a chave escreve posição
+falsa no rastro da máquina.
+
+### Custo de memória
+
+O envio roda numa **tarefa própria** (núcleo 0), não no `loop()`. O handshake
+TLS custa segundos, e segurar o `loop()` por 3 s perde NMEA (a UART enche) e
+congela o push SSE — que na tela aparece exatamente como "a placa travou".
+
+| | |
+|---|---|
+| Buffer de amostras | 16,8 kB estáticos (600 × 28 B) |
+| Montagem do JSON | 8 kB estáticos |
+| Pilha da tarefa | 10 kB |
+| Handshake TLS | ~40 kB de heap, transitório |
+
+Buffer e JSON são estáticos de propósito: alocados no heap, fragmentariam justo
+o bloco contíguo que o TLS vai pedir. O firmware loga `heap` antes e depois de
+cada POST — **falta de heap e brownout dão o mesmo sintoma** (falha de
+handshake), e só esse log separa os dois.
+
+---
+
 ## Congelamento do rumo (COG)
 
 O rumo do GNSS não vem de bússola. No u-blox ele é calculado por **desvio
@@ -347,15 +463,18 @@ na Fase 2, que precisa compilar também no PC.
 
 ```
 include/
-  pins.h            pinos — é o arquivo que você mexe para testar a placa
-  config.h          SSID, senha, baud, intervalos, limiar de COG
-  heading_hold.h    congelamento de rumo (C++ puro, sem Arduino)
-  board.h           I²C: scan em runtime + rails do AXP2101
-  gnss.h            leitura NMEA + snapshot + diagnóstico
-  webui.h           AP + LittleFS + SSE
+  pins.h             pinos — é o arquivo que você mexe para testar a placa
+  config.h           SSID, senha, baud, intervalos, limiar de COG, API
+  secrets.h          chave do device e rede de descarga — NÃO versionado
+  heading_hold.h     congelamento de rumo (C++ puro, sem Arduino)
+  board.h            I²C: scan em runtime + rails do AXP2101
+  gnss.h             leitura NMEA + snapshot + epoch + diagnóstico
+  webui.h            AP + LittleFS + SSE
+  telemetry.h        buffer + descarga oportunista
+  ca_argus_api.h     raízes TLS embutidas (geradas, não editar à mão)
 src/
-  main.cpp          setup/loop
-  board.cpp  gnss.cpp  webui.cpp
+  main.cpp           setup/loop
+  board.cpp  gnss.cpp  webui.cpp  telemetry.cpp
 data/
-  index.html        a página inteira
+  index.html         a página inteira
 ```

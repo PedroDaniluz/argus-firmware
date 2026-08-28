@@ -3,3 +3,6 @@
 !.vscode/extensions.json
 *.bin
 *.elf
+
+# Credenciais do no - NUNCA versionar
+include/secrets.h

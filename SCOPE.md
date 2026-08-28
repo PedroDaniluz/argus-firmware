@@ -154,20 +154,66 @@ custo:** GNSS de dupla antena, que dá proa verdadeira e é imune à ré — é 
 os pilotos automáticos agrícolas usam, e é a resposta definitiva se o giro não
 bastar.
 
-Nota de flash: a Fase 1 já ocupa ~69% da partição de app default (1,25 MB, do
-layout com duas fatias de OTA). Se a lib de rádio apertar, o caminho é uma
-tabela de partições sem OTA em vez de cortar funcionalidade.
+Nota de flash: com a pilha TLS da telemetria, o firmware já ocupa **82,6%** da
+partição de app default (1,25 MB, do layout com duas fatias de OTA). Sobram
+~227 kB — a lib de rádio cabe, mas apertada. Antes da Fase 2, trocar para uma
+tabela de partições sem OTA é mais barato que cortar funcionalidade.
 
 ### Fase 3 — telemetria para a API
 
-- Buffer local com **replay** quando a conexão volta.
-- Envio **em lote** e em **formato binário compacto**.
-- Transporte por **MQTT em vez de HTTP**: o handshake TLS no ESP32 custa 2–4 s
-  e muita RAM; pagar isso por amostra é inviável. MQTT paga uma vez e mantém a
-  sessão.
-- **Ingestão idempotente no servidor**: depois de um replay, as amostras chegam
-  duplicadas e fora de ordem. Chave natural = (nó, timestamp GNSS).
-- Backend Spring Boot + PostgreSQL; front Next.js consumindo a API.
+**Transporte implementado** (buffer + descarga oportunista sobre HTTPS). Falta
+o restante da fase: formato binário compacto e o front Next.js.
+
+- Buffer local com **replay** quando a conexão volta. ✅
+- Envio **em lote** (até 50 amostras por request). ✅
+- **Ingestão idempotente no servidor** por (nó, timestamp GNSS): depois de um
+  replay as amostras chegam duplicadas e fora de ordem, e isso é o caso normal,
+  não exceção. ✅
+- Formato binário compacto. ⬜ (hoje JSON: ~100 bytes por amostra)
+- Backend Spring Boot + PostgreSQL; front Next.js consumindo a API. ⬜
+
+#### HTTPS agora, MQTT depois — por que isso não contradiz a decisão anterior
+
+Esta seção dizia **"transporte por MQTT em vez de HTTP"**, com o motivo: o
+handshake TLS no ESP32 custa 2–4 s e muita RAM, e pagar isso *por amostra* é
+inviável.
+
+O motivo continua válido — e é justamente por isso que o desenho implementado
+**não paga por amostra**. Um handshake carrega até 50 amostras, e só acontece
+quando o nó encosta numa rede conhecida. Numa descarga de 600 amostras
+bufferizadas são 12 handshakes, não 600. O custo que a decisão queria evitar é
+o do POST síncrono por leitura, que não existe aqui.
+
+MQTT volta a ser a resposta certa quando o nó tiver enlace **permanente** e
+publicar continuamente — cenário do gateway da Fase 4, não do trator. Não
+troque HTTPS por MQTT enquanto o padrão for "offline por horas, descarrega em
+minutos": a sessão persistente do MQTT não tem o que persistir.
+
+#### Hora do sistema vem do GNSS, e isso é requisito de TLS
+
+O relógio do ESP32 nasce em 1970. O TLS compara a validade do certificado com o
+relógio do sistema, então **sem acertar a hora todo handshake falha** — com uma
+mensagem que não menciona hora nenhuma. Quem acerta é o GNSS (`settimeofday()`
+a partir do epoch da sentença NMEA), o que fecha exatamente com a decisão 4: a
+hora vem do satélite, nunca da rede.
+
+Consequência prática: **sem fix não há envio**, nem mesmo de amostras antigas
+já bufferizadas. Não é limitação, é a ordem natural — sem fix também não há
+amostra nova para enviar.
+
+#### Âncora de confiança: duas raízes, não uma
+
+A raiz embutida é `ISRG Root X1`, nunca o certificado folha (que roda a cada 90
+dias e quebraria a frota inteira na primeira renovação). Mas o Let's Encrypt
+está migrando para a hierarquia `Root YR`, hoje entregue cross-assinada pela X1.
+No dia em que pararem de enviar o cross-sign, um nó que só confie na X1 para de
+subir dado **sem log e sem sintoma**, no meio da lavoura. Por isso as duas
+raízes estão embutidas: custa 1,3 kB de flash e o nó atravessa a transição
+sozinho.
+
+`setInsecure()` está descartado explicitamente: funciona, é uma linha, e entrega
+a `X-Device-Key` para qualquer um no caminho. Quem tem a chave escreve posição
+falsa no rastro da máquina.
 
 ### Fase 4 — gateway central
 

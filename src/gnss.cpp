@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <TinyGPSPlus.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "gnss.h"
 #include "pins.h"
@@ -40,14 +42,60 @@ void gnssBegin() {
                   GPS_UART_NUM, (unsigned long)GPS_BAUD, PIN_GPS_RX, PIN_GPS_TX);
 }
 
+// Dias desde 1970-01-01 pelo algoritmo civil-from-days (Howard Hinnant):
+// aritmetica inteira pura, sem mktime/timezone/localtime. mktime no ESP32
+// aplica fuso e horario de verao do ambiente - aqui tudo e UTC, sempre.
+static uint32_t toEpochUtc(int y, int m, int d, int hh, int mi, int ss) {
+    y -= (m <= 2);
+    const int      era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153u * (m + (m > 2 ? -3 : 9)) + 2u) / 5u + d - 1;
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const long     days = (long)era * 146097L + (long)doe - 719468L;
+    return (uint32_t)(days * 86400L + hh * 3600L + mi * 60L + ss);
+}
+
+// O relogio do ESP32 nasce em 1970. TLS compara a validade do certificado com
+// o relogio do sistema, entao sem acertar a hora TODO handshake falha com
+// "certificate is not yet valid" - erro que nao parece ter nada a ver com
+// hora. Quem acerta e o GNSS, coerente com a decisao de arquitetura: a hora
+// do sistema vem do satelite, nunca da rede.
+static void syncSystemClock(uint32_t epoch) {
+    static uint32_t s_lastSync = 0;
+    const uint32_t now = millis();
+    if (s_lastSync != 0 && now - s_lastSync < 600000UL) return;   // a cada 10 min
+
+    const time_t sysNow = time(nullptr);
+    const bool   hadTime = (sysNow > 1600000000L);   // relogio ja plausivel?
+    const long   drift   = (long)epoch - (long)sysNow;
+    if (hadTime && drift > -2 && drift < 2) { s_lastSync = now; return; }
+
+    struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
+    settimeofday(&tv, nullptr);
+    s_lastSync = now;
+
+    if (hadTime) {
+        Serial.printf("[TIME] relogio reajustado pelo GNSS (deriva de %lds)\n", drift);
+    } else {
+        Serial.printf("[TIME] relogio do sistema acertado pelo GNSS: %s\n", snap.utc);
+    }
+}
+
 static void buildUtc() {
     if (gps.date.isValid() && gps.time.isValid() && gps.date.year() > 2000) {
         snprintf(snap.utc, sizeof(snap.utc), "%04d-%02d-%02dT%02d:%02d:%02dZ",
                  gps.date.year(), gps.date.month(), gps.date.day(),
                  gps.time.hour(), gps.time.minute(), gps.time.second());
+        // Epoch montado dos campos de data/hora, nao parseando snap.utc:
+        // reparsear a string que acabamos de formatar so cria uma forma nova
+        // de errar.
+        snap.epoch = toEpochUtc(gps.date.year(), gps.date.month(), gps.date.day(),
+                                gps.time.hour(), gps.time.minute(), gps.time.second());
         snap.timeValid = true;
+        syncSystemClock(snap.epoch);
     } else {
         strcpy(snap.utc, "--");
+        snap.epoch = 0;
         snap.timeValid = false;
     }
 }

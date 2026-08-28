@@ -10,6 +10,7 @@
 #include "board.h"
 #include "gnss.h"
 #include "webui.h"
+#include "telemetry.h"
 
 void setup() {
     Serial.begin(115200);
@@ -37,14 +38,17 @@ void setup() {
     Serial.println(F("[SYS] subindo Wi-Fi (pico de corrente)"));
     delay(100);
     webBegin();
+    telemetryBegin();   // depois do Wi-Fi: ele so associa a estacao apos o AP
 
-    Serial.println(F("[SYS] pronto. Diagnostico GNSS a cada 2 s."));
+    Serial.printf("[SYS] pronto. Diagnostico GNSS a cada 2 s. Heap livre: %lu B\n",
+                  (unsigned long)ESP.getFreeHeap());
 }
 
 void loop() {
     gnssUpdate();             // drena a UART todo loop, sem delay
     gnssDiagnosticsTick();    // log serial a cada 2 s
     webTick();                // push SSE a cada 1 s
+    telemetryTick();          // enfileira uma amostra a cada 5 s (o envio e outra tarefa)
 
     // LED aceso = com fix. Piscando lento = sem fix.
     const GnssSnapshot& g = gnssSnapshot();

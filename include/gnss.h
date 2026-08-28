@@ -33,7 +33,12 @@ struct GnssSnapshot {
     float    courseDeg;
 
     // --- tempo -------------------------------------------------------------
+    // A hora do GNSS e a unica fonte de tempo confiavel do sistema: relogio
+    // atomico de satelite, igual em todos os nos, sem deriva e sem depender
+    // de rede. E a chave de idempotencia da ingestao e o que valida a
+    // validade do certificado TLS. Nunca millis(), nunca RTC, nunca servidor.
     bool     timeValid;
+    uint32_t epoch;          // segundos UTC desde 1970; 0 enquanto invalido
     char     utc[24];        // "2026-08-25T14:03:22Z"
 
     // --- diagnostico -------------------------------------------------------
