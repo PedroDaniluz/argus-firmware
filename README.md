@@ -1,14 +1,18 @@
 # ARGUS — nó do trator
 
-Nó único em LILYGO T-Beam V1.2: lê o GNSS, sobe um Access Point Wi-Fi próprio,
+Duas placas, um código: **Heltec WiFi LoRa 32 V3** (ESP32-S3, GNSS externo) e
+**LILYGO T-Beam V1.2** (ESP32, GNSS embarcado). O nó lê o GNSS, sobe um Access
+Point Wi-Fi próprio,
 serve a tela da cabine com a posição ao vivo e **acumula as leituras num buffer
 local**, que é descarregado para a `argus-webapi` quando aparece uma rede
 conhecida.
 
-**Sem LoRa e sem detecção de proximidade ainda** — a tela já reserva o espaço do
-radar e o firmware ainda não tem o que plotar nele. A placa não depende de nada
-externo para funcionar: sem rede, ela bufferiza; sem fix, ela diz que está sem
-fix.
+Os nós **transmitem a própria posição por LoRa a 1 Hz** e plotam os vizinhos no
+radar. **Ainda sem detecção de convergência** — todo contato entra como `ok`; o
+alerta por CPA/TCPA é a próxima etapa.
+
+A placa não depende de nada externo para funcionar: sem rede, ela bufferiza;
+sem fix, ela diz que está sem fix; sem vizinho no ar, o radar diz `SEM CONTATO`.
 
 O escopo final do produto e o caminho até lá estão em [SCOPE.md](SCOPE.md).
 
@@ -16,12 +20,15 @@ O escopo final do produto e o caminho até lá estão em [SCOPE.md](SCOPE.md).
 
 ## Build e gravação (Windows nativo, VS Code + PlatformIO)
 
+Dois envs. O default é o Heltec; para o T-Beam, acrescente `-e t-beam`.
+
+| env | Placa | Porta | USB |
+|---|---|---|---|
+| `heltec-v3` (default) | Heltec WiFi LoRa 32 V3 | COM3 | CP2102 |
+| `t-beam` | LILYGO T-Beam V1.2 | COM4 | CH9102 |
+
 São **dois** uploads. Esquecer o segundo é o erro mais comum: o AP sobe, o
 navegador conecta e a página responde 404.
-
-```bash
-pio run
-```
 
 ```bash
 pio run -t upload
@@ -29,6 +36,12 @@ pio run -t upload
 
 ```bash
 pio run -t uploadfs
+```
+
+Para o T-Beam:
+
+```bash
+pio run -e t-beam -t upload -t uploadfs
 ```
 
 - `upload` grava **só o firmware** (`src/` + `include/`).
@@ -49,8 +62,9 @@ Monitor serial:
 pio device monitor
 ```
 
-A porta está fixada em `COM4` no `platformio.ini` (CH9102). Se mudar de USB,
-ajuste `upload_port` e `monitor_port`.
+As portas estão fixadas no `platformio.ini`. Se mudarem de USB, ajuste
+`upload_port` e `monitor_port` do env correspondente — `pio device list` mostra
+qual é qual pelo chip (CP2102 = Heltec, CH9102 = T-Beam).
 
 ---
 
@@ -150,22 +164,33 @@ Outros pontos, em ordem de frequência:
 Que outro NEO-6M já tenha funcionado nesse mesmo lugar não descarta nada
 disso: o que muda entre os dois é justamente a antena e o cabo.
 
-### O bloco `[PMU]` no boot
+### O bloco `[PWR]` no boot — a mesma armadilha nas duas placas
 
-Na V1.2 o NEO-6M é alimentado por um rail do AXP2101. **Sem ligar o rail o GPS
-fica mudo para sempre**: a placa acende, o serial funciona, e parece defeito de
-fábrica. O boot deve mostrar:
+Nas duas placas existe um caminho de energia que, se ficar desligado, deixa o
+GPS **mudo para sempre**: a placa acende, o serial funciona, e parece defeito de
+fábrica. O mecanismo é diferente, o sintoma é idêntico.
+
+**T-Beam** — o NEO-6M vive num rail do AXP2101:
 
 ```
-[I2C] scan:
 [I2C]   0x34
-[PMU] AXP2101 ok - DC1 + ALDO1..ALDO4 em 3300 mV
+[PWR] AXP2101 ok - DC1 + ALDO1..ALDO4 em 3300 mV
 ```
 
-Se aparecer `[PMU] AXP2101 ausente`, o barramento não achou nada em `0x34`.
-Há lotes da placa sem AXP2101 e o mesmo binário roda nos dois casos — a
-detecção é por scan I²C em runtime, não por flag de compilação. Se a sua placa
-tem PMU e mesmo assim não aparece, o problema é o I²C (`SDA=21`, `SCL=22`).
+Se aparecer `[PWR] AXP2101 ausente`, o barramento não achou nada em `0x34`. Há
+lotes da placa sem AXP2101 e o mesmo binário roda nos dois casos — a detecção é
+por scan I²C em runtime, não por flag. Se a sua placa tem PMU e mesmo assim não
+aparece, o problema é o I²C (`SDA=21`, `SCL=22`).
+
+**Heltec V3** — não há PMU, mas há o trilho **Vext** (3,3 V comutado, GPIO 36,
+**ativo em LOW**). O firmware liga sempre:
+
+```
+[PWR] Heltec V3: trilho Vext ligado (sem PMU nesta placa)
+```
+
+Assim o GNSS funciona tanto ligado no `3V3` fixo quanto no `Vext`, sem depender
+de como o cabo foi soldado.
 
 ---
 
@@ -206,14 +231,42 @@ limpo por corrupção silenciosa de flash. Não faça isso.
 
 ---
 
-## Pinos
+## Pinos e ligação do GNSS
 
-Tudo em [include/pins.h](include/pins.h). Padrão V1.1/V1.2:
+Tudo em [include/pins.h](include/pins.h), num bloco por placa. Qual bloco vale é
+decidido pelo env, não por edição no arquivo.
+
+### Heltec V3 — NEO-6M externo
+
+| NEO-6M | Heltec V3 | Observação |
+|---|---|---|
+| `VCC` | **3V3** | **Não use 5V.** O ESP32-S3 não é tolerante a 5 V, e um módulo que alimente o TX em 5 V queima o pino. |
+| `GND` | `GND` | |
+| `TX` | `GPIO 47` | é o `PIN_GPS_RX`: o ESP32 **recebe** aqui |
+| `RX` | `GPIO 48` | `PIN_GPS_TX`; só serve para configurar o módulo, pode ficar solto |
+| `PPS` | — | não usado |
+
+No ESP32-S3 qualquer GPIO serve para UART (matriz de GPIO), então 47/48 foram
+escolhidos só por estarem livres. **Se não estiverem no silk da sua placa**,
+troque por `6` e `7` em `pins.h` — é uma linha e um reflash.
+
+Pinos que **não** dá para usar no V3, e por quê:
+
+| GPIO | Ocupado por |
+|---|---|
+| 8–14 | rádio SX1262 |
+| 17, 18, 21 | OLED (SDA, SCL, RST) |
+| 19, 20 | USB |
+| 43, 44 | console serial (UART0) |
+| 35, 36, 37 | LED, Vext, controle do ADC de bateria |
+| 0, 45, 46 | botão e pinos de strapping (boot) |
+
+### T-Beam V1.2 — NEO-6M embarcado
 
 | Sinal | GPIO | Observação |
 |---|---|---|
 | `PIN_GPS_RX` | 34 | ESP32 **recebe** o TX do GPS. GPIO 34–39 são *input-only* — servem para RX e nunca para TX. |
-| `PIN_GPS_TX` | 12 | ESP32 transmite para o RX do GPS (só serve para configurar o módulo). |
+| `PIN_GPS_TX` | 12 | ESP32 transmite para o RX do GPS. |
 | `I2C_SDA` / `I2C_SCL` | 21 / 22 | PMU. |
 | `PIN_LED` | 4 | Aceso = com fix. Piscando = sem fix. |
 
@@ -323,6 +376,82 @@ a lista e os dados; deitado ele se ajusta à altura e centraliza.
 
 Testado sem quebra em 375×812 e 360×640 (retrato) e 812×375, 740×320, 640×300 e
 800×280 (paisagem), com e sem contatos no radar.
+
+---
+
+## Rádio LoRa — broadcast de posição
+
+Cada nó grita a própria posição a 1 Hz e escuta a dos outros. **Broadcast puro:
+sem destino, sem ACK, sem retransmissão.** Se um pacote se perde, o próximo vem
+em 1 segundo — retransmitir posição velha seria pior que perder.
+
+O pacote tem **20 bytes**, binário:
+
+| campo | bytes | |
+|---|---|---|
+| `magic` + `version` | 2 | descarta lixo de outra rede e firmware de outra versão |
+| `node` | 1 | número do trator |
+| `flags` | 1 | bit 0: rumo é medição viva |
+| `ts` | 4 | epoch UTC do GNSS |
+| `lat1e7` / `lon1e7` | 8 | graus × 1e7, inteiros |
+| `speedCms` | 2 | cm/s |
+| `courseDdeg` | 2 | decigraus |
+
+Inteiro em tudo, de propósito: float na rede é uma forma de dois nós discordarem
+sobre o mesmo número.
+
+### `lora_params.h` — o arquivo mais perigoso do projeto
+
+Frequência, SF, largura de banda, coding rate e sync word ficam **num header
+único que todos os nós incluem**. Se dois nós divergirem em um só desses
+valores, o resultado não é erro nem log: é **silêncio absoluto**. Os dois
+transmitem felizes, os dois escutam, e nenhum ouve nada — idêntico a rádio
+queimado.
+
+Parâmetros atuais: **923,0 MHz · SF9 · BW 125 kHz · CR 4/5 · sync 0x12 · 17 dBm**,
+o que dá ~82 ms de tempo no ar por pacote.
+
+A frequência foi escolhida pelo hardware **mais restrito**: o módulo do T-Beam é
+de 923 MHz, e o Heltec (863–928) cobre isso de sobra. Está dentro da faixa ISM
+de 915–928 MHz liberada no Brasil.
+
+⚠️ Trocar de banda só vale se as duas placas aceitarem — um rádio de 868
+transmitindo em 915 tem filtro e casamento de antena errados, e o alcance
+despenca sem dar erro nenhum. E mudou aqui, **regrave todos os nós juntos**.
+
+### Colisão
+
+Dois nós que subirem no mesmo instante colidiriam a cada segundo, para sempre,
+com período fixo. Cada transmissão soma um jitter aleatório de até 250 ms, o que
+quebra o passo. O upgrade natural é fatiar o segundo em slots por nó usando a
+hora do GNSS (que já é comum a todos), mas isso exige o **PPS** ligado: sem ele
+o erro de fase chega a centenas de milissegundos e o slot não fecha.
+
+### Como saber se está funcionando
+
+O radar mostra **quem** está perto; a linha de diagnóstico mostra se o **rádio**
+está vivo. São coisas diferentes — radar vazio pode ser "ninguém por perto" ou
+"rádio morto", e sem o contador de `tx` não dá para distinguir.
+
+```
+[LORA] tx=312 rx=298 descartados=2 | contatos=1 | ultimo rssi=-84 dBm snr=9 dB
+```
+
+| Sintoma | Significado |
+|---|---|
+| `tx` sobe, `rx` em 0 | ninguém transmitindo na mesma configuração — ou você está sozinho no ar |
+| `descartados` sobe com `rx` parado | há outra rede LoRa na mesma frequência; o `magic` está fazendo o trabalho dele |
+| `RÁDIO FORA` na tela | `begin()` falhou: veja o código no serial (`-3` = SPI/pinos, `-11/-12` = parâmetro fora da faixa do módulo) |
+
+### Contatos no radar
+
+Nesta fase todo contato é `ok`, ou `perdido` depois de 10 s sem pacote. **Nada
+de inventar gravidade a partir de distância** — dois tratores em linhas
+paralelas a 20 m dispararIam alarme o dia inteiro, e no terceiro dia o operador
+arranca o fio. Quem decide risco é o CPA/TCPA, que vem depois.
+
+A geometria (distância e rumo) está em [include/geo.h](include/geo.h), C++ puro
+sem Arduino — é a base que o CPA/TCPA vai usar, e compila no PC para teste.
 
 ---
 

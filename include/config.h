@@ -6,8 +6,19 @@
 // ============================================================================
 
 // --- identidade ------------------------------------------------------------
-#define NODE_ID   "trator-01"
-#define FW_PHASE  "fase-1"
+// Vem do secrets.h, junto da chave da API: identidade e credencial andam
+// coladas para nao divergirem (divergencia = 403 e envio desligado).
+#if !__has_include("secrets.h")
+#error "Falta include/secrets.h (nao versionado). Veja a secao Credenciais do README."
+#endif
+#include "secrets.h"
+#if !defined(ARGUS_NODE_ID)
+#error "secrets.h nao define identidade para esta placa (ARGUS_NODE_ID/NUM/DEVICE_KEY)."
+#endif
+
+#define NODE_ID   ARGUS_NODE_ID
+#define NODE_NUM  ARGUS_NODE_NUM
+#define FW_PHASE  "fase-2"
 
 // --- Access Point (AP puro, sem modo station nesta fase) -------------------
 #define AP_SSID     NODE_ID
@@ -52,6 +63,22 @@ static const uint32_t TELE_BACKOFF_MIN_MS = 5000;
 static const uint32_t TELE_BACKOFF_MAX_MS = 300000;   // 5 min
 // 401 nao e para martelar: a chave so volta se alguem trocar a credencial.
 static const uint32_t TELE_BACKOFF_AUTH_MS = 900000;  // 15 min
+
+// --- radio LoRa ------------------------------------------------------------
+// Broadcast de posicao a 1 Hz. Os PARAMETROS de radio nao ficam aqui: estao em
+// lora_params.h, um header so para todos os nos - ver o aviso la.
+static const uint32_t LORA_PERIOD_MS = 1000;
+
+// Jitter aleatorio somado a cada transmissao. Sem ele, dois nos que subirem
+// juntos colidem no mesmo instante a cada segundo, para sempre, e nenhum ouve
+// o outro. Com hora do GNSS daria para fatiar o segundo em slots por no, mas
+// isso exige o PPS ligado - sem PPS, o erro de fase chega a centenas de ms.
+static const uint32_t LORA_JITTER_MS = 250;
+
+// Sem pacote por este tempo, o contato vira "perdido" na tela em vez de
+// continuar desenhado onde estava - posicao velha e pior que ausencia.
+static const uint32_t PEER_STALE_MS  = 10000;
+static const uint8_t  PEER_MAX       = 6;
 
 // --- rails do PMU ----------------------------------------------------------
 static const uint16_t PMU_RAIL_MV = 3300;

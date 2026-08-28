@@ -1,26 +1,20 @@
 #pragma once
-#include <stdint.h>
 
 // ============================================================================
-//  board - I2C, deteccao de periferico em runtime e energizacao dos rails.
+//  board - o unico lugar com codigo especifico de placa.
 //
-//  A deteccao e por scan I2C em runtime, NAO por flag de compilacao: existem
-//  lotes do T-Beam sem AXP2101 e o mesmo binario tem que rodar nos dois.
+//  Tudo que depende de hardware embarcado mora aqui; GNSS, AP, pagina e
+//  telemetria nao sabem em qual placa estao rodando.
 // ============================================================================
 
-void boardI2CBegin();
-
-// Faz um scan real no barramento (nao depende de lib).
-bool i2cPresent(uint8_t addr);
-
-// Energiza os rails que alimentam o GNSS (e a placa em geral).
-// Sem isso, na V1.2 o NEO-6M fica mudo para sempre: a placa acende, o serial
-// funciona e parece defeito de fabrica.
-// Retorna false quando nao ha PMU no barramento (placa sem AXP2101 - nesse
-// caso o GNSS ja e alimentado direto e nao ha nada a fazer).
-bool pmuBegin();
-
-bool pmuPresent();
-
-// Tensao da bateria em mV; 0 quando nao ha PMU.
-uint16_t pmuBatteryMillivolts();
+// Inicializa I2C e energiza o que alimenta o GNSS, NA ORDEM CERTA PARA A PLACA
+// - e a ordem e oposta entre elas:
+//
+//   T-Beam V1.2   I2C primeiro: o AXP2101 e um dispositivo I2C, e e ele quem
+//                 liga o rail do NEO-6M.
+//   Heltec V3     Vext primeiro: os pull-ups do I2C ficam do lado do OLED, que
+//                 e alimentado pelo Vext. Escanear antes deixa o barramento
+//                 sem pull-up e cada endereco vai ate o timeout.
+//
+// Uma funcao so justamente para essa ordem nao virar decisao de quem chama.
+void boardBegin();

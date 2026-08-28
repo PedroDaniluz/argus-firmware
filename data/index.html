@@ -196,6 +196,7 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
 #diagTele[data-t="erro"] b{color:var(--warn)}
 #diagTele[data-t="parado"]{color:var(--bad)}
 #diagTele[data-t="parado"] b{color:var(--bad)}
+#diagLora[data-t="parado"], #diagLora[data-t="parado"] b{color:var(--bad)}
 
 @media (orientation:landscape){
   /* Deitado a altura e o teto: o scope se ajusta a ela e centraliza. */
@@ -271,6 +272,7 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
     <span id="diagQual">--</span>
     <span id="diagUtc">--:--:--</span>
     <span id="diagUp">--</span>
+    <span id="diagLora">--</span>
     <span id="diagTele">--</span>
   </div>
 
@@ -329,7 +331,25 @@ body.nofix .cval{color:var(--ink-2); opacity:.8}
       : 'chars <b>' + d.chars + '</b> · cks <b>' + d.cks + '</b>';
     $('diagUtc').innerHTML = d.timeValid ? '<b>' + d.utc.slice(11,19) + '</b> UTC' : '--:--:-- UTC';
     $('diagUp').innerHTML = 'ligado ha <b>' + fmtDur(d.up) + '</b>';
+    paintLora(d);
     paintTele(d);
+  }
+
+  // O radar mostra QUEM esta perto; esta linha mostra se o RADIO esta vivo.
+  // Sao coisas diferentes: radar vazio pode ser "ninguem por perto" ou "radio
+  // morto", e sem contador de tx nao da para distinguir.
+  function paintLora(d){
+    var e = $('diagLora');
+    if (d.lup === undefined){ e.textContent = ''; return; }
+    if (!d.lup){
+      e.dataset.t = 'parado';
+      e.innerHTML = '<b>RÁDIO FORA</b>';
+      return;
+    }
+    e.dataset.t = 'ok';
+    e.innerHTML = 'lora tx <b>' + d.ltx + '</b> · rx <b>' + d.lrx + '</b>' +
+                  (d.lrx ? ' · <b>' + d.lrssi + '</b> dBm' : '') +
+                  (d.lbad ? ' · lixo <b>' + d.lbad + '</b>' : '');
   }
 
   // Estados do transporte, espelhando o enum TeleState do firmware.

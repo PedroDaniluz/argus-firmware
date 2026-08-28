@@ -11,6 +11,7 @@
 #include "gnss.h"
 #include "webui.h"
 #include "telemetry.h"
+#include "lora.h"
 
 void setup() {
     Serial.begin(115200);
@@ -24,14 +25,15 @@ void setup() {
     pinMode(PIN_LED, OUTPUT);
     digitalWrite(PIN_LED, LOW);
 
-    // Ordem obrigatoria: I2C -> PMU -> GNSS.
-    // O rail que alimenta o NEO-6M vem do AXP2101; abrir a UART antes de
-    // energizar o modulo so produz silencio.
-    boardI2CBegin();
-    pmuBegin();
-    delay(200);                      // o modulo GNSS precisa de um instante pos-rail
+    // Energia e I2C antes do GNSS: abrir a UART antes de energizar o modulo so
+    // produz silencio. A ordem interna entre os dois e oposta em cada placa e
+    // fica dentro de boardBegin() - ver board.h.
+    boardBegin();
+    delay(200);                      // o modulo GNSS precisa de um instante pos-energia
 
     gnssBegin();
+
+    loraBegin();
 
     // O radio Wi-Fi e o maior pico de corrente do boot. Se a placa resetar com
     // "Brownout detector was triggered", e aqui - ver README, secao Brownout.
@@ -49,6 +51,7 @@ void loop() {
     gnssDiagnosticsTick();    // log serial a cada 2 s
     webTick();                // push SSE a cada 1 s
     telemetryTick();          // enfileira uma amostra a cada 5 s (o envio e outra tarefa)
+    loraTick();               // transmite a 1 Hz e drena o RX
 
     // LED aceso = com fix. Piscando lento = sem fix.
     const GnssSnapshot& g = gnssSnapshot();

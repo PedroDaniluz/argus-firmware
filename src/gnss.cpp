@@ -7,6 +7,7 @@
 #include "pins.h"
 #include "config.h"
 #include "heading_hold.h"
+#include "lora.h"
 
 static TinyGPSPlus  gps;
 static HardwareSerial gpsSerial(GPS_UART_NUM);
@@ -109,7 +110,6 @@ void gnssUpdate() {
     snap.chars        = gps.charsProcessed();
     snap.cksErr       = gps.failedChecksum();
     snap.sentencesOk  = gps.passedChecksum();
-    snap.sentencesFix = gps.sentencesWithFix();
     snap.sats         = gps.satellites.isValid() ? gps.satellites.value() : 0;
     snap.uptimeS      = (millis() - s_bootMs) / 1000;
 
@@ -179,6 +179,16 @@ void gnssDiagnosticsTick() {
             (unsigned long)snap.sats, (unsigned long)snap.satsInView,
             (unsigned long)snap.snrMaxDb, snap.fixQuality,
             (unsigned long)snap.uptimeS);
+    }
+
+    // Uma linha de radio junto: e aqui que se ve se o no esta sozinho no ar.
+    const LoraStatus& lr = loraStatus();
+    if (lr.up) {
+        Serial.printf("[LORA] tx=%lu rx=%lu descartados=%lu | contatos=%u",
+                      (unsigned long)lr.txCount, (unsigned long)lr.rxCount,
+                      (unsigned long)lr.rxBad, (unsigned)lr.peerCount);
+        if (lr.rxCount) Serial.printf(" | ultimo rssi=%d dBm snr=%d dB", lr.lastRssi, lr.lastSnr);
+        Serial.println();
     }
 
     // --- heuristicas: transformam o contador em causa provavel --------------

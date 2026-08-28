@@ -45,7 +45,6 @@ struct GnssSnapshot {
     uint32_t chars;          // gps.charsProcessed()
     uint32_t cksErr;         // gps.failedChecksum()
     uint32_t sentencesOk;    // gps.passedChecksum()
-    uint32_t sentencesFix;   // gps.sentencesWithFix()
     uint32_t fixAgeMs;       // idade da ultima posicao valida
     uint32_t uptimeS;
 };

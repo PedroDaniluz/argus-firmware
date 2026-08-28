@@ -88,15 +88,46 @@ GNSS, pinagem e a interface de cabine.
 
 ### Fase 2 — rádio LoRa e detecção
 
-- Broadcast de posição a **1 Hz** entre os nós.
-- **Parâmetros de rádio centralizados num único header.** Divergência de
-  frequência, *spreading factor*, largura de banda, *coding rate* ou *sync
-  word* entre dois nós causa **silêncio absoluto: sem erro, sem log, sem
-  sintoma**. É o bug mais difícil de achar em LoRa, porque se parece com
-  hardware queimado. Um header, incluído por todos.
+**Transporte implementado**; a detecção é o que falta.
+
+- Broadcast de posição a **1 Hz** entre os nós. ✅ (`lora.cpp`, pacote binário
+  de 20 bytes)
+- **Parâmetros de rádio centralizados num único header.** ✅
+  (`include/lora_params.h`) Divergência de frequência, *spreading factor*,
+  largura de banda, *coding rate* ou *sync word* entre dois nós causa
+  **silêncio absoluto: sem erro, sem log, sem sintoma**. É o bug mais difícil
+  de achar em LoRa, porque se parece com hardware queimado.
+- Geometria (distância e rumo) em C++ puro. ✅ (`include/geo.h`)
 - Detecção CPA/TCPA local, com **histerese nas transições de estado**: entrar
-  em alerta e sair de alerta usam limiares diferentes, senão o estado
-  oscila na fronteira e o alarme pisca.
+  em alerta e sair de alerta usam limiares diferentes, senão o estado oscila na
+  fronteira e o alarme pisca. ⬜
+- Buzzer. ⬜ (Fase 5)
+
+Enquanto o CPA/TCPA não existe, **todo contato ouvido entra como `ok`** e vira
+`perdido` após 10 s sem pacote. A tentação de "só marcar vermelho quem estiver
+perto" está descartada na decisão 3 — e é justamente na ausência da detecção
+que ela aparece mais tentadora.
+
+#### Identidade do nó mora junto da chave da API
+
+`ARGUS_NODE_ID`, `ARGUS_NODE_NUM` e `ARGUS_DEVICE_KEY` ficam no mesmo bloco de
+`secrets.h`, selecionado pela placa. **Por quê:** o prefixo da chave tem que
+casar com o `deviceCode`, senão a API responde 403 — e 403 não se resolve com
+retentativa, é erro de configuração que desliga o envio. Separar identidade e
+credencial em lugares diferentes é criar a chance de alguém trocar uma e
+esquecer a outra.
+
+Efeito colateral útil: gravar a outra placa não exige editar nada. Heltec V3 é
+`trator-02`, T-Beam é `trator-01`.
+
+#### Colisão sem sincronismo
+
+Dois nós com período fixo de 1 s que subam juntos colidem para sempre. Hoje há
+jitter aleatório de até 250 ms, que quebra o passo. O caminho melhor é TDMA
+usando a hora do GNSS, que já é comum a todos os nós — mas exige o **PPS**
+ligado: sem ele o erro de fase entre nós chega a centenas de ms e o slot não
+fecha. Fica registrado como o próximo passo se a colisão virar problema com
+mais nós no ar.
 
 A interface da cabine já está pronta para essa fase: o radar ocupa o espaço
 nobre da tela e passa a plotar contatos assim que o firmware incluir o campo
@@ -154,10 +185,22 @@ custo:** GNSS de dupla antena, que dá proa verdadeira e é imune à ré — é 
 os pilotos automáticos agrícolas usam, e é a resposta definitiva se o giro não
 bastar.
 
-Nota de flash: com a pilha TLS da telemetria, o firmware já ocupa **82,6%** da
-partição de app default (1,25 MB, do layout com duas fatias de OTA). Sobram
-~227 kB — a lib de rádio cabe, mas apertada. Antes da Fase 2, trocar para uma
-tabela de partições sem OTA é mais barato que cortar funcionalidade.
+Nota de flash, que agora depende da placa:
+
+| Placa | App | Partição | Folga |
+|---|---|---|---|
+| T-Beam V1.2 | 1,13 MB | 1,25 MB | **86,4% — no limite** |
+| Heltec V3 | 1,05 MB | 3,34 MB | 31,3% — sobra |
+
+O T-Beam é quem aperta: com o rádio incluído sobram ~180 kB. A detecção
+CPA/TCPA cabe, mas o buzzer e o endurecimento da Fase 5 provavelmente vão pedir
+uma tabela de partições sem OTA. Cortar funcionalidade é a última opção. No
+Heltec o problema não existe.
+
+O rádio também difere: **SX1276 no T-Beam, SX1262 no Heltec V3**. A lib precisa
+suportar os dois, e os parâmetros de rádio continuam num header único — dois
+chips diferentes tornam a divergência de parâmetros ainda mais fácil de
+acontecer, e o sintoma continua sendo silêncio absoluto.
 
 ### Fase 3 — telemetria para a API
 

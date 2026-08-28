@@ -9,11 +9,6 @@
 #include "gnss.h"
 #include "ca_argus_api.h"
 
-#if !__has_include("secrets.h")
-#error "Falta include/secrets.h (nao versionado). Veja a secao Credenciais do README."
-#endif
-#include "secrets.h"
-
 // ---------------------------------------------------------------------------
 //  Amostra compacta.
 //  lat/lon em graus x 1e7 como int32: cabe (180.0000000 -> 1,8e9 < 2,1e9),

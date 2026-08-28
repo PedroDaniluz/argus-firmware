@@ -8,6 +8,7 @@
 #include "gnss.h"
 #include "board.h"
 #include "telemetry.h"
+#include "lora.h"
 
 static AsyncWebServer     server(80);
 static AsyncEventSource   events("/events");
@@ -29,9 +30,11 @@ static size_t buildStateJson(char* out, size_t cap) {
     const GnssSnapshot& g = gnssSnapshot();
     const TelemetryStatus& t = telemetryStatus();
 
+    const LoraStatus& lr = loraStatus();
+
     // JSON montado na mao: campos fixos e poucos, ArduinoJson aqui so somaria
     // dependencia e heap.
-    return snprintf(out, cap,
+    size_t p = snprintf(out, cap,
         "{\"fix\":%s,"
         "\"lat\":%.7f,\"lon\":%.7f,"
         "\"alt\":%.1f,\"spd\":%.2f,"
@@ -39,9 +42,10 @@ static size_t buildStateJson(char* out, size_t cap) {
         "\"sats\":%lu,\"inView\":%lu,\"snr\":%lu,\"hdop\":%.2f,"
         "\"utc\":\"%s\",\"timeValid\":%s,"
         "\"chars\":%lu,\"cks\":%lu,\"sent\":%lu,"
-        "\"age\":%lu,\"up\":%lu,\"vbat\":%u,"
+        "\"age\":%lu,\"up\":%lu,"
         "\"tst\":%u,\"tbuf\":%u,\"tcap\":%u,\"tstored\":%lu,\"tdup\":%lu,"
-        "\"tdrop\":%lu,\"tcode\":%d,\"trssi\":%d}",
+        "\"tdrop\":%lu,\"tcode\":%d,\"trssi\":%d,"
+        "\"lup\":%s,\"ltx\":%lu,\"lrx\":%lu,\"lbad\":%lu,\"lrssi\":%d,",
         g.fix ? "true" : "false",
         g.lat, g.lon,
         g.altM, g.speedKmh,
@@ -50,10 +54,36 @@ static size_t buildStateJson(char* out, size_t cap) {
         g.utc, g.timeValid ? "true" : "false",
         (unsigned long)g.chars, (unsigned long)g.cksErr, (unsigned long)g.sentencesOk,
         (unsigned long)g.fixAgeMs, (unsigned long)g.uptimeS,
-        (unsigned)pmuBatteryMillivolts(),
         (unsigned)t.state, (unsigned)t.buffered, (unsigned)t.capacity,
         (unsigned long)t.stored, (unsigned long)t.duplicates,
-        (unsigned long)t.dropped, (int)t.lastCode, (int)t.rssi);
+        (unsigned long)t.dropped, (int)t.lastCode, (int)t.rssi,
+        lr.up ? "true" : "false", (unsigned long)lr.txCount,
+        (unsigned long)lr.rxCount, (unsigned long)lr.rxBad, (int)lr.lastRssi);
+
+    // snprintf devolve o tamanho que CABERIA, nao o escrito. Sem este teto,
+    // um truncamento faria `cap - p` estourar para um numero gigante e as
+    // escritas seguintes passariam do fim do buffer.
+    if (p >= cap) return cap - 1;
+
+    // --- contatos ouvidos no radio -----------------------------------------
+    // O radar so desenha o que existe: sem pacote, o array vai vazio e a tela
+    // mostra SEM CONTATO. Nesta fase todo contato e "ok" ou "perdido" - quem
+    // decide alerta e o CPA/TCPA, que ainda nao existe. Nada de inventar
+    // gravidade a partir de distancia: esta descartado no SCOPE, com motivo.
+    p += snprintf(out + p, cap - p, "\"peers\":[");
+    uint8_t n = 0, shown = 0;
+    const LoraPeer* peers = loraPeers(&n);
+    for (uint8_t i = 0; i < n && p < cap - 128; i++) {
+        if (peers[i].node == 0) continue;
+        p += snprintf(out + p, cap - p,
+            "%s{\"id\":\"trator-%02u\",\"dist\":%.0f,\"brg\":%.0f,\"state\":\"%s\"}",
+            shown ? "," : "", (unsigned)peers[i].node,
+            peers[i].distM, peers[i].bearingDeg,
+            peers[i].stale ? "perdido" : "ok");
+        shown++;
+    }
+    p += snprintf(out + p, cap - p, "]}");
+    return p;
 }
 
 void webBegin() {
@@ -105,7 +135,7 @@ void webBegin() {
     // --- SSE ----------------------------------------------------------------
     events.onConnect([](AsyncEventSourceClient* client) {
         Serial.println(F("[SSE] cliente conectado"));
-        char buf[640];
+        char buf[1280];
         buildStateJson(buf, sizeof(buf));
         client->send(buf, "gnss", millis());   // estado imediato, sem esperar 1 s
     });
@@ -122,7 +152,7 @@ void webTick() {
 
     if (events.count() == 0) return;   // ninguem ouvindo, nao gasta heap
 
-    char buf[640];
+    char buf[1280];
     buildStateJson(buf, sizeof(buf));
     events.send(buf, "gnss", now);
 }
